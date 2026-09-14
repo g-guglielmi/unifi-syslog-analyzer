@@ -254,4 +254,8 @@ export, and that a SIGTERM mid-batch loses no data.
 
 ## License
 
-[MIT](LICENSE)
+[GNU Affero General Public License v3.0 or later](LICENSE) (AGPL-3.0-or-later).
+
+Because this project runs as a network service, the AGPL's key term
+applies: if you modify it and let others use it over a network, you must
+offer those users the corresponding source of your modified version.

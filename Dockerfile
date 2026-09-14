@@ -2,7 +2,7 @@ FROM python:3.13-slim
 
 LABEL org.opencontainers.image.source="https://github.com/g-guglielmi/unifi-syslog-analyzer" \
       org.opencontainers.image.description="Zone-pair traffic mining and live dashboard from UniFi firewall syslog" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"
 
 # Stdlib only — no pip install layer at all.
 WORKDIR /app
