@@ -255,6 +255,7 @@ export, and that a SIGTERM mid-batch loses no data.
 ## License
 
 [GNU Affero General Public License v3.0 or later](LICENSE) (AGPL-3.0-or-later).
+Copyright © 2026 [g-guglielmi](https://github.com/g-guglielmi).
 
 Because this project runs as a network service, the AGPL's key term
 applies: if you modify it and let others use it over a network, you must
