@@ -14,6 +14,8 @@ Configuration is environment variables only (docker-run friendly):
   HTTP_PORT             dashboard port         (default 8080)
   HTTP_BIND             dashboard bind address (default 0.0.0.0)
   UNPARSED_CAP          raw unparseable lines kept (default 10000)
+  MAX_FLOW_ROWS         ceiling on unique flow rows (default 5000000,
+                        0 = unlimited) — a disk-fill backstop
 
   UNIFI_HOST            controller URL, e.g. https://192.168.1.1
   UNIFI_API_KEY         local API key (preferred; the only mode that works
@@ -106,6 +108,7 @@ def main():
     http_port = int(env("HTTP_PORT", "8080"))
     http_bind = env("HTTP_BIND", "0.0.0.0")
     unparsed_cap = int(env("UNPARSED_CAP", "10000"))
+    max_flow_rows = max(0, int(env("MAX_FLOW_ROWS", "5000000")))
 
     unifi_host = env("UNIFI_HOST")
     networks_json = env("NETWORKS_JSON")
@@ -144,7 +147,8 @@ def main():
     threads = []
     listener_thread = threading.Thread(
         target=listener.run, name="listener",
-        args=(stop_event, db_path, syslog_port, syslog_bind, unparsed_cap))
+        args=(stop_event, db_path, syslog_port, syslog_bind, unparsed_cap,
+              max_flow_rows))
     listener_thread.start()
     threads.append(listener_thread)
 

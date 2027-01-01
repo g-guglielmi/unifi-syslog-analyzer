@@ -53,8 +53,12 @@ docker run -d --name unifi-syslog-analyzer --restart unless-stopped \
 ```
 
 Pin a version for reproducible deployments:
-`ghcr.io/g-guglielmi/unifi-syslog-analyzer:v0.0.1` (all versions under
+`ghcr.io/g-guglielmi/unifi-syslog-analyzer:v0.0.10` (all versions under
 [Packages](https://github.com/g-guglielmi/unifi-syslog-analyzer/pkgs/container/unifi-syslog-analyzer)).
+`:latest` is rebuilt every month on the current Python base image, so it
+keeps receiving OS and Python security patches between releases; a
+pinned version tag never changes, so re-pull or move to a newer tag from
+time to time.
 Building locally still works if you prefer:
 `docker build -t unifi-syslog-analyzer https://github.com/g-guglielmi/unifi-syslog-analyzer.git`
 
@@ -141,7 +145,8 @@ tells you to switch to an API key.
 | `SYSLOG_PORT` / `SYSLOG_BIND` | `5514` / `0.0.0.0` | UDP listener. |
 | `HTTP_PORT` / `HTTP_BIND` | `8080` / `0.0.0.0` | Dashboard/API. |
 | `DB_PATH` | `/data/flows.db` | SQLite location (put it on the volume). |
-| `UNPARSED_CAP` | `10000` | Max raw unparseable lines kept for diagnosis. |
+| `UNPARSED_CAP` | `10000` | Max raw unparseable lines kept for diagnosis (each stored line is cut at 2 KB). |
+| `MAX_FLOW_ROWS` | `5000000` | Ceiling on unique flow rows, `0` = unlimited. A disk-fill backstop: once reached, known flows keep counting and new ones are dropped (the *Unique flows* tile says so). |
 
 ## Static network table (non-UniFi firewalls)
 
@@ -226,12 +231,23 @@ directly on Windows/Linux/macOS with plain `python3 test_harness.py`.
 
 It boots the real app, replays synthetic SIP/RTP/DNS/SMB/scan traffic,
 verifies aggregation, port-range consolidation, scan flagging, the CSV
-export, and that a SIGTERM mid-batch loses no data.
+export, and that a SIGTERM mid-batch loses no data. It also feeds the app
+forged input (non-IP addresses, formula-style rule names, oversized
+lines) and cross-site requests to check the hardening described below.
 
 ## Security notes
 
 - The dashboard has **no authentication**. Run it on a management
   network, or put a reverse proxy with auth in front of it.
+- **Syslog over UDP is unauthenticated** — anyone who can reach the
+  syslog port can send lines. Restrict the port to your gateway's IP
+  (host firewall) where you can. As a backstop the app validates every
+  field (addresses must be real IPs, protocol/port/description are
+  bounded), caps the database (`MAX_FLOW_ROWS`, `UNPARSED_CAP`), and
+  defuses spreadsheet formulas in the CSV export.
+- The one state-changing endpoint (`POST /api/refresh-networks`) refuses
+  cross-site browser requests and is rate-limited; responses carry a
+  strict Content-Security-Policy and anti-framing headers.
 - The controller API key (or password) arrives via environment variable;
   scope it to a dedicated read-only admin, and treat the host's Docker
   config accordingly. Revoke the key on the console if the host is ever
@@ -240,6 +256,8 @@ export, and that a SIGTERM mid-batch loses no data.
   self-signed certificates; turn it on if yours has a real one.
 - Firewall logs are metadata about your network — the SQLite volume
   deserves the same care as the logs themselves.
+- Found a vulnerability? See [SECURITY.md](SECURITY.md) for private
+  reporting.
 
 ## Operations
 

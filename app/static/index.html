@@ -261,7 +261,9 @@ function renderTiles() {
   const t = summary.totals || {};
   const tiles = [
     ["Events", fmt(summary.events), "aggregated syslog packets"],
-    ["Unique flows", fmt(summary.flow_rows), "src·dst·proto·port·rule tuples"],
+    ["Unique flows", fmt(summary.flow_rows), summary.flows_capped
+      ? "row cap reached — " + fmt(summary.flows_capped) + " new flows not stored"
+      : "src·dst·proto·port·rule tuples"],
     ["Zone pairs", fmt(t.groups ?? 0), (t.rule_candidates ?? 0) + " rule candidates"],
     ["Networks", fmt(summary.networks), (summary.zones || []).length + " zones"],
     ["Unparsed", fmt(summary.unparsed), "raw lines kept for diagnosis"],

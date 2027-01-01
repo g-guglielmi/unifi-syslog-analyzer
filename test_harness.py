@@ -4,7 +4,8 @@
 Spawns the real app (app/main.py) with a throwaway database and a static
 network table, feeds it synthetic UniFi-style syslog over UDP, and
 asserts on the HTTP API, the CSV export, and the SQLite contents —
-including the SIGTERM-mid-batch case (container stop must lose nothing).
+including the SIGTERM-mid-batch case (container stop must lose nothing)
+and the hardening against forged syslog input and cross-site requests.
 
 Run it in the image (or any host with Python 3 — Windows included, where
 the graceful-stop signal is CTRL_BREAK instead of SIGTERM):
@@ -78,6 +79,59 @@ def line(tag, descr, src, dst, proto, spt=None, dpt=None):
     if dpt is not None:
         parts.append(f"DPT={dpt}")
     return " ".join(parts).encode()
+
+
+def http_status(path, method="GET", headers=None):
+    req = urllib.request.Request(BASE + path, method=method, headers=headers
+                                 or {}, data=b"" if method == "POST" else None)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def unit_checks():
+    """Direct checks on the parser and the flow-row cap (no app process)."""
+    app_dir = os.path.dirname(MAIN)
+    if app_dir not in sys.path:
+        sys.path.insert(0, app_dir)
+    import listener
+    import parser as flow_parser
+    import store
+
+    p = flow_parser.parse_line
+    check("parser: non-IP SRC rejected",
+          p("SRC=not-an-ip DST=10.0.0.1 PROTO=TCP DPT=80") is None)
+    check("parser: oversized address rejected",
+          p("SRC=" + "1" * 5000 + " DST=10.0.0.1 PROTO=TCP") is None)
+    r = p("SRC=10.0.0.1 DST=2001:0db8:0000:0000:0000:0000:0000:0001 "
+          "PROTO==cmd|x DPT=99999")
+    check("parser: bad proto -> ?, bad port -> -1, IPv6 canonicalized",
+          r is not None and r[2] == "?" and r[3] == -1
+          and r[1] == "2001:db8::1", str(r))
+    r = p('DESCR="' + "A" * 5000 + '" SRC=10.0.0.1 DST=10.0.0.2 PROTO=UDP')
+    check("parser: description capped",
+          r is not None and len(r[4]) == flow_parser.MAX_DESCR_LEN, str(r)[:80])
+
+    db = store.open_db(os.path.join(tempfile.mkdtemp(prefix="usa-cap-"),
+                                    "cap.db"))
+    counters = {"received": 0, "parsed": 0, "unparseable": 0,
+                "flows_capped": 0}
+    flow = lambda i: (f"10.9.0.{i}", "10.0.0.1", "TCP", 443, "r")
+    listener._flush(db, {flow(i): [1, 1, 1, "Allow"] for i in range(10)},
+                    [], counters, max_flow_rows=5)
+    # Cap now exceeded: 5 new keys must be refused, the known one updated.
+    second = {flow(i): [1, 2, 2, "Allow"] for i in range(20, 25)}
+    second[flow(0)] = [3, 2, 2, "Allow"]
+    listener._flush(db, second, [], counters, max_flow_rows=5)
+    n = db.execute("SELECT COUNT(*) FROM flows").fetchone()[0]
+    hits = db.execute("SELECT hits FROM flows WHERE src_ip='10.9.0.0'"
+                      ).fetchone()[0]
+    check("flow cap: new keys refused, known flows still counted",
+          n == 10 and hits == 4 and counters["flows_capped"] == 5,
+          f"rows={n} hits={hits} capped={counters['flows_capped']}")
+    db.close()
 
 
 def read_stdout(proc, lines):
@@ -172,9 +226,14 @@ def main():
     for _ in range(5):    # keyword fallback: no tag, action from DESCR
         send(line(None, "allow mpls apps",
                   "10.20.20.30", "10.0.20.5", "TCP", 40004, 8080))
+    for _ in range(2):    # forged rule name that a spreadsheet would run
+        send(line("GUEST_IN-A-4002", "=SUM(1+1)*cmd",
+                  "10.31.0.80", "172.16.50.20", "TCP", 40005, 9999))
     send(b"totally not a syslog line")
     send(b"<4>kernel: SRC=only-half a line with no DST field PROTO=")
     send(b"\xff\xfe garbage \x00 bytes")
+    send(b"<4>kernel: SRC==HYPERLINK(evil) DST=10.0.20.5 PROTO=TCP DPT=80")
+    send(b"oversized " + b"x" * 6000)
 
     print("   waiting past a flush interval (7 s)...")
     time.sleep(7)
@@ -214,14 +273,21 @@ def main():
     check("HTTPS group: 30 hits", x is not None and x["hits"] == 30, str(x))
 
     summary = get_json("/api/summary")
-    check("summary: 326 parsed", summary["parsed"] == 326,
+    check("summary: 328 parsed", summary["parsed"] == 328,
           str(summary["parsed"]))
-    check("summary: 3 unparseable", summary["unparseable"] == 3,
-          str(summary["unparseable"]))
+    check("summary: 5 unparseable (incl. forged non-IP SRC)",
+          summary["unparseable"] == 5, str(summary["unparseable"]))
 
     unp = get_json("/api/unparsed?limit=10")
-    check("unparsed raw lines retrievable", len(unp) == 3 and
+    check("unparsed raw lines retrievable", len(unp) == 5 and
           any("totally not" in r["raw"] for r in unp), str(len(unp)))
+    check("unparsed raw lines are length-capped",
+          max(len(r["raw"]) for r in unp) <= 2048,
+          str(max(len(r["raw"]) for r in unp)))
+    check("unparsed: negative limit is clamped, not unlimited",
+          len(get_json("/api/unparsed?limit=-1")) == 1)
+    check("unparsed: non-integer limit -> 400",
+          http_status("/api/unparsed?limit=abc") == 400)
 
     with urllib.request.urlopen(BASE + "/api/report.csv", timeout=10) as r:
         csv_text = r.read().decode()
@@ -229,6 +295,16 @@ def main():
     check("csv: attachment with consolidated ports",
           "attachment" in disp and "10000-10050" in csv_text
           and csv_text.startswith("src_zone,"), disp)
+    check("csv: formula-leading cell is defused",
+          "'=SUM(1+1)*cmd" in csv_text and ",=SUM" not in csv_text)
+
+    with urllib.request.urlopen(BASE + "/", timeout=10) as r:
+        h = r.headers
+        check("security headers on the dashboard page",
+              h.get("X-Content-Type-Options") == "nosniff"
+              and h.get("X-Frame-Options") == "DENY"
+              and "frame-ancestors 'none'" in h.get(
+                  "Content-Security-Policy", ""), str(dict(h)))
 
     for fav in ("/favicon.ico", "/favicon.png"):
         with urllib.request.urlopen(BASE + fav, timeout=10) as r:
@@ -248,6 +324,16 @@ def main():
         refreshed_code = e.code
     check("refresh-networks returns 400 without UNIFI_HOST",
           refreshed_code == 400, str(refreshed_code))
+    check("refresh-networks refuses a cross-site POST (Origin)",
+          http_status("/api/refresh-networks", "POST",
+                      {"Origin": "http://evil.example"}) == 403)
+    check("refresh-networks refuses a cross-site POST (Sec-Fetch-Site)",
+          http_status("/api/refresh-networks", "POST",
+                      {"Sec-Fetch-Site": "cross-site"}) == 403)
+    check("refresh-networks accepts a same-origin POST",
+          http_status("/api/refresh-networks", "POST",
+                      {"Origin": BASE, "Sec-Fetch-Site": "same-origin"})
+          == 400)
 
     print("== SIGTERM mid-batch (container stop case) ==")
     for _ in range(10):   # DNS total must reach 60 only via final flush
@@ -280,6 +366,9 @@ def main():
     check("gateway-bound rows survived SIGTERM flush",
           r is not None and r[0] == 10, f"row={r}")
     db.close()
+
+    print("== unit checks ==")
+    unit_checks()
 
     print(f"\n{checks['pass']} passed, {checks['fail']} failed. "
           f"(artifacts in {tmp})")

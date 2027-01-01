@@ -51,6 +51,22 @@ UPSERT_FLOW = """
 """
 
 
+# Same statement without the INSERT: used once the flow-row cap is reached,
+# so known flows keep counting while new keys are refused.
+UPDATE_FLOW = """
+    UPDATE flows SET hits = hits + ?, last_seen = ?, action = ?
+    WHERE src_ip = ? AND dst_ip = ? AND proto = ? AND dst_port = ?
+      AND descr = ?
+"""
+
+
+def flow_rows(db):
+    """Number of flow rows, in O(1).  Rows are only ever inserted, never
+    deleted, so the highest rowid is the row count (and an upper bound if
+    someone prunes the table by hand)."""
+    return db.execute("SELECT COALESCE(MAX(rowid), 0) FROM flows").fetchone()[0]
+
+
 def open_db(path, read_only=False):
     # check_same_thread=False: the webserver's connection is created in one
     # handler thread and used from others, always behind AppState.lock.

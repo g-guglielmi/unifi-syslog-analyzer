@@ -20,6 +20,13 @@ CSV_FIELDS = ["src_zone", "dst_zone", "proto", "action", "hits",
               "ports", "rule_candidate", "scan_flag", "rules_matched",
               "first_seen", "last_seen"]
 
+# Columns whose text originates outside this program (syslog fields, zone
+# names from the controller or a JSON file).  A spreadsheet treats a cell
+# starting with one of these characters as a formula, so they're defused
+# with a leading apostrophe on export.
+CSV_UNTRUSTED = ("src_zone", "dst_zone", "proto", "action", "rules_matched")
+_FORMULA_LEAD = ("=", "+", "-", "@", "\t", "\r")
+
 ACTION_ORDER = {"Allow": 0, "Reject": 1, "Block": 2, "Drop": 3, "?": 4}
 
 
@@ -121,6 +128,12 @@ def build(db, resolver):
     return {"rows": rows, "totals": totals, "generated_at": int(time.time())}
 
 
+def _csv_safe(value):
+    if isinstance(value, str) and value.startswith(_FORMULA_LEAD):
+        return "'" + value
+    return value
+
+
 def to_csv(report):
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=CSV_FIELDS, extrasaction="ignore")
@@ -129,5 +142,7 @@ def to_csv(report):
         out = dict(r)
         out["rule_candidate"] = "yes" if r["rule_candidate"] else ""
         out["scan_flag"] = "yes" if r["scan_flag"] else ""
+        for col in CSV_UNTRUSTED:
+            out[col] = _csv_safe(out[col])
         w.writerow(out)
     return buf.getvalue()
