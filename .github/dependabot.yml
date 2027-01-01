@@ -1,0 +1,16 @@
+# Keeps the pinned GitHub Actions and the Docker base image current.
+# (The app itself is standard-library only: there are no pip packages.)
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
